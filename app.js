@@ -1,0 +1,489 @@
+{
+'use strict';
+const $ = s => document.querySelector(s);
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('tp.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('tp.' + k, JSON.stringify(v)); } catch (e) {} }
+};
+
+const DEMO = {
+  id: 'demo', titel: 'Demo: So funktioniert es', src: 'demo',
+  text: 'Lies diesen Text einfach laut vor. Die App hört dir zu und scrollt mit deinen Wörtern mit.\n\n' +
+    'Wenn du dich versprichst, fang den Satz einfach nochmal an. Nach drei Wörtern springt die Markierung zurück an die richtige Stelle.\n\n' +
+    'Machst du eine Pause, bleibt der Text stehen. Mit dem Finger kannst du jederzeit selbst scrollen, danach geht es ab dieser Stelle weiter.\n\n' +
+    'Neue Skripte schickt dir Claude. Tippe in der Liste auf Aktualisieren, dann sind sie da.'
+};
+
+const st = {
+  scripts: LS.get('scripts', []),
+  local: LS.get('local', []),
+  gist: LS.get('gist', ''),
+  font: LS.get('font', 36),
+  line: LS.get('line', 24),
+  heard: LS.get('heard', true),
+  camBig: LS.get('camBig', false)
+};
+
+// Gist-ID aus dem Link uebernehmen: ...#gist=<id>
+{
+  const m = location.hash.match(/gist=([0-9a-f]+)/i);
+  if (m) { st.gist = m[1]; LS.set('gist', st.gist); history.replaceState(null, '', location.pathname); }
+}
+
+/* ---------- Liste ---------- */
+const fmtWords = t => { const n = t.split(/\s+/).filter(Boolean).length; return n + ' Wörter · ca. ' + Math.max(1, Math.round(n / 2.4)) + ' s'; };
+function allScripts() {
+  const list = [...st.scripts.map(s => ({ ...s, src: 'claude' })), ...st.local.map(s => ({ ...s, src: 'local' }))];
+  return list.length ? list : [DEMO];
+}
+function renderList() {
+  const ul = $('#scripts');
+  ul.textContent = '';
+  for (const s of allScripts()) {
+    const li = document.createElement('li');
+    const t = document.createElement('div'); t.className = 't'; t.textContent = s.titel || 'Ohne Titel';
+    if (s.src === 'claude') { const b = document.createElement('span'); b.className = 'badge'; b.textContent = 'Claude'; t.append(b); }
+    const m = document.createElement('div'); m.className = 'm'; m.textContent = fmtWords(s.text || '');
+    const p = document.createElement('div'); p.className = 'p'; p.textContent = (s.text || '').slice(0, 160);
+    li.append(t, m, p);
+    if (s.src === 'local') {
+      const x = document.createElement('button'); x.className = 'x'; x.textContent = 'Löschen';
+      x.addEventListener('click', e => { e.stopPropagation(); st.local = st.local.filter(l => l.id !== s.id); LS.set('local', st.local); renderList(); });
+      li.append(x);
+    }
+    li.addEventListener('click', () => openPrompt(s));
+    ul.append(li);
+  }
+}
+async function refresh(silent) {
+  const msg = $('#listMsg');
+  if (!st.gist) { if (!silent) msg.textContent = 'Noch keine Skript-Quelle. Öffne den Link von Claude oder trag die Gist-ID in den Einstellungen ein.'; return; }
+  msg.textContent = 'Lade Skripte …';
+  try {
+    const r = await fetch('https://api.github.com/gists/' + encodeURIComponent(st.gist), { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const f = Object.values(j.files || {}).find(f => /\.json$/i.test(f.filename));
+    if (!f) throw new Error('keine JSON-Datei im Gist');
+    let content = f.content;
+    if (f.truncated) content = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+    const data = JSON.parse(content);
+    st.scripts = (data.skripte || []).filter(s => s && typeof s.text === 'string').map(s => ({ id: String(s.id || s.titel), titel: String(s.titel || 'Ohne Titel'), text: s.text }));
+    LS.set('scripts', st.scripts);
+    msg.textContent = st.scripts.length + ' Skripte geladen, ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + '.';
+  } catch (e) {
+    msg.textContent = 'Laden fehlgeschlagen (' + e.message + '). Gespeicherte Skripte bleiben da.';
+  }
+  renderList();
+}
+
+/* ---------- Text und Abgleich ---------- */
+const norm = w => w.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+  .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+let tokens = [], pos = -1, current = null;
+
+function renderText(text) {
+  const box = $('#text');
+  box.textContent = '';
+  tokens = []; pos = -1;
+  for (const para of text.split(/\n\s*\n/)) {
+    const p = document.createElement('p');
+    for (const w of para.split(/\s+/).filter(Boolean)) {
+      const sp = document.createElement('span');
+      sp.textContent = w + ' ';
+      p.append(sp);
+      const n = norm(w);
+      if (n) tokens.push({ n, el: sp, end: /[.!?…:]["»«“”')]*$/.test(w) });
+    }
+    box.append(p);
+  }
+  paint(-1, true);
+}
+
+function lev(a, b) {
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function sim(a, b) {
+  if (a === b) return 1;
+  if (a.length <= 3 || b.length <= 3) return 0;
+  if (a.startsWith(b) || b.startsWith(a)) return 0.85;
+  const r = 1 - lev(a, b) / Math.max(a.length, b.length);
+  return r >= 0.72 ? r : 0;
+}
+const wt = w => w.length >= 5 ? 1.2 : w.length >= 3 ? 0.8 : 0.5;
+
+// Wie gut passen die zuletzt gesprochenen Woerter, wenn das letzte davon Skriptwort j ist?
+function scoreAt(sp, j) {
+  let i = j, s = 0, hit = 0;
+  for (let t = sp.length - 1; t >= 0 && i >= 0; t--) {
+    const w = sp[t];
+    let m = sim(w, tokens[i].n);
+    if (m) { s += m * wt(tokens[i].n); hit++; i--; continue; }
+    if (t === sp.length - 1) return null;          // letztes Wort muss passen
+    if (i > 0 && (m = sim(w, tokens[i - 1].n))) { s += 0.8 * m * wt(tokens[i - 1].n); hit++; i -= 2; continue; }
+    s -= 0.25;                                      // Fuellwort / falsch erkannt
+  }
+  return { s, hit };
+}
+
+function follow(transcript) {
+  if (!tokens.length || userScrolling) return;
+  const sp = transcript.split(/\s+/).map(norm).filter(Boolean).slice(-7);
+  if (!sp.length) return;
+  let best = null;
+  const lo = Math.max(0, pos - 120), hi = Math.min(tokens.length - 1, pos + 30);
+  for (let j = lo; j <= hi; j++) {
+    const fwd = j - pos;
+    if (fwd >= -2 && fwd <= 0) continue;
+    const r = scoreAt(sp, j);
+    if (!r) continue;
+    let ok;
+    if (fwd >= 1 && fwd <= 4) ok = r.s >= 0.8;
+    else if (fwd > 4) ok = r.hit >= 2 && r.s >= 1.8;
+    else ok = r.hit >= 3 && r.s >= 2.4;           // zurueckspringen braucht 3 Woerter
+    if (!ok) continue;
+    const v = r.s - 0.02 * Math.abs(fwd - 1) - (fwd < 0 ? 0.3 : 0);
+    if (!best || v > best.v) best = { j, v };
+  }
+  if (best) setPos(best.j, true);
+}
+
+function paint(newPos, all) {
+  const a = all ? 0 : Math.min(pos, newPos) + 1, b = all ? tokens.length - 1 : Math.max(pos, newPos);
+  for (let i = Math.max(0, a); i <= b && i < tokens.length; i++) tokens[i].el.classList.toggle('done', i <= newPos);
+  if (current) current.classList.remove('cur');
+  current = tokens[newPos + 1] ? tokens[newPos + 1].el : null;
+  if (current) current.classList.add('cur');
+}
+function setPos(j, scroll) {
+  j = Math.max(-1, Math.min(tokens.length - 1, j));
+  paint(j, false);
+  pos = j;
+  if (scroll) scrollToPos();
+}
+
+/* ---------- Scrollen ---------- */
+const scroller = $('#scroller');
+let progScroll = 0, userScrolling = false, scrollTimer = 0;
+const lineY = () => scroller.clientHeight * st.line / 100;
+function layout() {
+  $('#text').style.paddingTop = lineY() + 'px';
+  $('#text').style.fontSize = st.font + 'px';
+  $('#mark').style.top = (lineY() + st.font * 0.62) + 'px';
+}
+function scrollToPos() {
+  const el = tokens[Math.min(pos + 1, tokens.length - 1)]?.el;
+  if (!el) return;
+  const y = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - lineY();
+  progScroll = Date.now();
+  scroller.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+}
+function posFromScroll() {
+  const y = scroller.getBoundingClientRect().top + lineY() + st.font * 0.5;
+  let j = -1;
+  for (let i = 0; i < tokens.length; i++) { if (tokens[i].el.getBoundingClientRect().bottom <= y) j = i; else break; }
+  // an den Zeilenanfang setzen
+  while (j >= 0 && tokens[j + 1] && Math.abs(tokens[j].el.getBoundingClientRect().top - tokens[j + 1].el.getBoundingClientRect().top) < 4) j--;
+  setPos(j, false);
+}
+scroller.addEventListener('touchstart', () => { userScrolling = true; }, { passive: true });
+scroller.addEventListener('wheel', () => { progScroll = 0; userScrolling = true; }, { passive: true });
+scroller.addEventListener('scroll', () => {
+  if (!userScrolling && Date.now() - progScroll < 900) return;
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => { userScrolling = false; posFromScroll(); }, 500);
+}, { passive: true });
+scroller.addEventListener('touchend', () => {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => { userScrolling = false; posFromScroll(); }, 600);
+}, { passive: true });
+
+function sentenceBack() {
+  // an den Anfang des aktuellen Satzes; steht man schon dort, einen Satz weiter zurueck
+  let j = pos;
+  const startOf = k => { while (k >= 0 && !tokens[k].end) k--; return k; };
+  let s = startOf(j);
+  if (pos - s <= 1 && s >= 0) s = startOf(s - 1);
+  setPos(s, true);
+}
+
+/* ---------- Spracherkennung ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, hearTimer = 0;
+function setMicUi(on, txt) {
+  $('#mic').classList.toggle('on', on);
+  $('#micTxt').textContent = txt || (on ? 'Hört zu' : 'Mikro aus');
+  $('#btnMic').classList.toggle('on', on);
+}
+function startListen() {
+  if (!SR) { warn('Dieser Browser kann keine Sprache erkennen. Öffne die App in Safari.'); return; }
+  if (listening) return;
+  listening = true;
+  rec = new SR();
+  rec.lang = 'de-DE';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = e => {
+    let t = '';
+    for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript + ' ';
+    const words = t.trim().split(/\s+/);
+    if (st.heard) $('#heard').textContent = words.slice(-10).join(' ');
+    $('#mic').classList.add('hear');
+    clearTimeout(hearTimer);
+    hearTimer = setTimeout(() => $('#mic').classList.remove('hear'), 400);
+    follow(words.slice(-12).join(' '));
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      listening = false; setMicUi(false, 'Kein Zugriff');
+      warn('Spracherkennung nicht erlaubt. iPhone-Einstellungen › Safari › Mikrofon und Einstellungen › Siri: Diktierfunktion einschalten.');
+    }
+  };
+  rec.onend = () => {
+    if (listening) setTimeout(() => { if (listening) { try { rec.start(); } catch (e) {} } }, 120);
+    else setMicUi(false);
+  };
+  try { rec.start(); setMicUi(true); } catch (e) { listening = false; warn('Mikro startet nicht: ' + e.message); }
+}
+function stopListen() {
+  listening = false;
+  if (rec) { try { rec.stop(); } catch (e) {} }
+  setMicUi(false);
+}
+
+/* ---------- Kamera und Aufnahme ---------- */
+let stream = null, mr = null, chunks = [], takes = [], recStart = 0, recTick = 0, wake = null, curScript = null;
+const cam = $('#cam');
+async function camOn() {
+  if (stream) return true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+  } catch (e) {
+    warn('Kamera/Mikro nicht erlaubt: ' + e.message);
+    return false;
+  }
+  cam.srcObject = stream;
+  cam.classList.add('live');
+  try { await cam.play(); } catch (e) {}
+  const a = stream.getAudioTracks()[0];
+  if (a) {
+    a.onmute = () => warn('Achtung: Die Tonspur ist gerade stumm. Wenn das bleibt, Mikro (Sprach-Folgen) ausschalten und nur filmen.');
+    a.onunmute = () => warn('');
+  }
+  $('#btnRec').disabled = false;
+  return true;
+}
+function camOff() {
+  if (mr && mr.state !== 'inactive') mr.stop();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; cam.srcObject = null; cam.classList.remove('live');
+  $('#btnRec').disabled = true;
+}
+function pickType() {
+  if (!window.MediaRecorder) return null;
+  for (const t of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'])
+    if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+function makeRecorder(s) {
+  const type = pickType();
+  if (type === null) throw new Error('Aufnehmen wird hier nicht unterstützt');
+  const opt = { videoBitsPerSecond: 12000000, audioBitsPerSecond: 192000 };
+  if (type) opt.mimeType = type;
+  return new MediaRecorder(s, opt);
+}
+const fmtTime = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function toggleRec() {
+  if (mr && mr.state === 'recording') { mr.stop(); return; }
+  if (!stream) return;
+  chunks = [];
+  try { mr = makeRecorder(stream); } catch (e) { warn(e.message); return; }
+  mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  mr.onstop = () => {
+    clearInterval(recTick);
+    const dur = Date.now() - recStart;
+    const type = mr.mimeType || 'video/mp4';
+    const blob = new Blob(chunks, { type });
+    const n = takes.length + 1;
+    const ext = /webm/.test(type) ? 'webm' : 'mp4';
+    const base = (curScript?.titel || 'take').replace(/[^\wäöüÄÖÜß-]+/g, '-').slice(0, 40);
+    takes.push({ blob, url: URL.createObjectURL(blob), dur, name: base + '-take' + n + '.' + ext, saved: false });
+    $('#btnRec').classList.remove('on');
+    $('#rec').hidden = true;
+    $('#btnTakes').hidden = false;
+    $('#takeN').textContent = takes.length;
+  };
+  mr.start(1000);
+  recStart = Date.now();
+  $('#btnRec').classList.add('on');
+  $('#rec').hidden = false;
+  $('#recTime').textContent = '0:00';
+  recTick = setInterval(() => { $('#recTime').textContent = fmtTime(Date.now() - recStart); }, 250);
+}
+async function saveTake(t, btn) {
+  const file = new File([t.blob], t.name, { type: t.blob.type });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file] });
+      t.saved = true; btn.textContent = 'Gesichert'; return;
+    }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a');
+  a.href = t.url; a.download = t.name; document.body.append(a); a.click(); a.remove();
+  t.saved = true; btn.textContent = 'Gesichert';
+}
+function renderTakes() {
+  const ul = $('#takes');
+  ul.textContent = '';
+  if (!takes.length) { const li = document.createElement('li'); li.textContent = 'Noch keine Takes.'; ul.append(li); }
+  takes.forEach((t, i) => {
+    const li = document.createElement('li');
+    const v = document.createElement('video'); v.src = t.url; v.playsInline = true; v.muted = true; v.preload = 'metadata';
+    v.addEventListener('click', () => { v.muted = false; v.controls = true; v.play(); });
+    const b = document.createElement('b'); b.textContent = 'Take ' + (i + 1) + ' · ' + fmtTime(t.dur) + ' · ' + Math.round(t.blob.size / 1e6) + ' MB';
+    const s = document.createElement('button'); s.className = 'chip primary'; s.textContent = t.saved ? 'Gesichert' : 'Sichern';
+    s.addEventListener('click', () => saveTake(t, s));
+    const d = document.createElement('button'); d.className = 'chip'; d.textContent = 'Weg';
+    d.addEventListener('click', () => { URL.revokeObjectURL(t.url); takes.splice(i, 1); $('#takeN').textContent = takes.length; renderTakes(); });
+    li.append(v, b, s, d);
+    ul.append(li);
+  });
+}
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('#prompt').classList.contains('on')) keepAwake(); });
+
+/* ---------- Ansichten ---------- */
+function show(id) { for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === id); }
+function warn(t) { const w = $('#warn'); w.textContent = t; w.hidden = !t; }
+function openPrompt(s) {
+  curScript = s;
+  show('prompt');
+  warn('');
+  $('#heard').textContent = '';
+  $('#heard').hidden = !st.heard;
+  $('#prompt').classList.toggle('big', st.camBig);
+  $('#btnCam').classList.toggle('on', st.camBig);
+  $('#btnRec').disabled = !stream;
+  layout();
+  renderText(s.text || '');
+  scroller.scrollTop = 0;
+  $('#startOv').hidden = false;
+}
+async function start(withCam) {
+  $('#startOv').hidden = true;
+  keepAwake();
+  if (withCam) await camOn();
+  startListen();
+}
+function closePrompt() {
+  if (mr && mr.state === 'recording') { warn('Erst die Aufnahme stoppen.'); return; }
+  if (takes.some(t => !t.saved)) {
+    if (!closePrompt.armed) { closePrompt.armed = true; warn('Es gibt ungesicherte Takes. Nochmal tippen zum Verlassen, oder oben auf Takes.'); setTimeout(() => { closePrompt.armed = false; }, 4000); return; }
+  }
+  closePrompt.armed = false;
+  stopListen();
+  camOff();
+  if (wake) { wake.release().catch(() => {}); wake = null; }
+  show('list');
+}
+
+/* ---------- Sheets ---------- */
+function openSheet(id) {
+  $('#sheet').hidden = false;
+  for (const c of document.querySelectorAll('.card')) c.hidden = c.id !== id;
+}
+function closeSheet() { $('#sheet').hidden = true; $('#testVid').pause(); }
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.classList.contains('close')) closeSheet(); });
+
+function syncSettings() {
+  $('#inGist').value = st.gist;
+  $('#inFont').value = st.font; $('#outFont').textContent = st.font + ' px';
+  $('#inLine').value = st.line; $('#outLine').textContent = st.line + ' %';
+  $('#inHeard').checked = st.heard;
+}
+$('#inGist').addEventListener('change', e => { st.gist = e.target.value.trim().replace(/^.*\//, ''); LS.set('gist', st.gist); refresh(); });
+$('#inFont').addEventListener('input', e => { st.font = +e.target.value; LS.set('font', st.font); $('#outFont').textContent = st.font + ' px'; layout(); });
+$('#inLine').addEventListener('input', e => { st.line = +e.target.value; LS.set('line', st.line); $('#outLine').textContent = st.line + ' %'; layout(); });
+$('#inHeard').addEventListener('change', e => { st.heard = e.target.checked; LS.set('heard', st.heard); $('#heard').hidden = !st.heard; });
+
+// Ton-Test: filmt 6 s mit laufender Spracherkennung und spielt ab, damit man hoert, ob der Ton bleibt
+$('#btnTest').addEventListener('click', async () => {
+  const msg = $('#testMsg'), vid = $('#testVid');
+  msg.textContent = 'Starte Kamera …';
+  const had = !!stream;
+  if (!(await camOn())) { msg.textContent = 'Kein Zugriff auf Kamera/Mikro.'; return; }
+  const wasListening = listening;
+  startListen();
+  let heardAny = false;
+  const prev = rec && rec.onresult;
+  if (rec) rec.onresult = e => { heardAny = true; if (prev) prev(e); };
+  let m;
+  try { m = makeRecorder(stream); } catch (e) { msg.textContent = e.message; return; }
+  const ch = [];
+  m.ondataavailable = e => e.data.size && ch.push(e.data);
+  m.onstop = () => {
+    const blob = new Blob(ch, { type: m.mimeType || 'video/mp4' });
+    vid.src = URL.createObjectURL(blob); vid.hidden = false;
+    const s = stream?.getVideoTracks()[0]?.getSettings() || {};
+    msg.textContent = 'Fertig. Abspielen und hören, ob dein Ton durchgehend da ist. Sprache erkannt: ' + (heardAny ? 'ja' : 'nein') +
+      '. Video: ' + (s.width || '?') + '×' + (s.height || '?') + ', ' + (m.mimeType || '?') + '.';
+    if (!wasListening) stopListen();
+    if (!had && !$('#prompt').classList.contains('on')) camOff();
+  };
+  m.start(500);
+  let left = 6;
+  msg.textContent = 'Sprich jetzt normal … ' + left;
+  const iv = setInterval(() => { left--; msg.textContent = 'Sprich jetzt normal … ' + left; if (left <= 0) { clearInterval(iv); m.stop(); } }, 1000);
+});
+
+$('#btnSavePaste').addEventListener('click', () => {
+  const text = $('#inText').value.trim();
+  if (!text) return;
+  st.local.unshift({ id: 'l' + Date.now(), titel: $('#inTitle').value.trim() || text.split(/\s+/).slice(0, 5).join(' '), text });
+  LS.set('local', st.local);
+  $('#inTitle').value = ''; $('#inText').value = '';
+  closeSheet(); renderList();
+});
+
+/* ---------- Knoepfe ---------- */
+$('#btnRefresh').addEventListener('click', () => refresh());
+$('#btnPaste').addEventListener('click', () => openSheet('sheetPaste'));
+$('#btnSettings').addEventListener('click', () => { syncSettings(); openSheet('sheetSettings'); });
+$('#btnBack').addEventListener('click', closePrompt);
+$('#btnStart').addEventListener('click', () => start(true));
+$('#btnStartNoCam').addEventListener('click', () => start(false));
+$('#btnMic').addEventListener('click', () => listening ? stopListen() : startListen());
+$('#btnRec').addEventListener('click', toggleRec);
+$('#btnSent').addEventListener('click', sentenceBack);
+$('#btnSmaller').addEventListener('click', () => { st.font = Math.max(22, st.font - 3); LS.set('font', st.font); layout(); scrollToPos(); });
+$('#btnBigger').addEventListener('click', () => { st.font = Math.min(64, st.font + 3); LS.set('font', st.font); layout(); scrollToPos(); });
+$('#btnCam').addEventListener('click', async () => {
+  if (!stream) { await camOn(); return; }
+  st.camBig = !st.camBig; LS.set('camBig', st.camBig);
+  $('#prompt').classList.toggle('big', st.camBig);
+  $('#btnCam').classList.toggle('on', st.camBig);
+});
+$('#btnTakes').addEventListener('click', () => { renderTakes(); openSheet('sheetTakes'); });
+window.addEventListener('resize', () => { layout(); });
+window.addEventListener('beforeunload', e => { if (takes.some(t => !t.saved)) { e.preventDefault(); e.returnValue = ''; } });
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+renderList();
+refresh(true);
+
+// fuer Tests am PC
+window.__tp = { follow, get pos() { return pos; }, tokens: () => tokens.map(t => t.n) };
+}

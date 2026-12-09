@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Teleprompter</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Prompter">
+<meta name="theme-color" content="#0d0d0f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Liste -->
+<section id="list" class="view on">
+  <header class="top">
+    <h1>Teleprompter</h1>
+    <div class="row">
+      <button id="btnRefresh" class="chip">Aktualisieren</button>
+      <button id="btnPaste" class="chip">Einfügen</button>
+      <button id="btnSettings" class="chip">Einstellungen</button>
+    </div>
+  </header>
+  <p id="listMsg" class="msg"></p>
+  <ul id="scripts" class="scripts"></ul>
+</section>
+
+<!-- Prompter -->
+<section id="prompt" class="view">
+  <video id="cam" playsinline muted autoplay></video>
+  <div id="scroller"><div id="text"></div></div>
+  <div id="mark"></div>
+  <header class="pbar">
+    <button id="btnBack" class="chip">‹ Liste</button>
+    <span id="mic" class="pill"><i></i><b id="micTxt">Mikro aus</b></span>
+    <span id="rec" class="pill rec" hidden><i></i><b id="recTime">0:00</b></span>
+    <button id="btnTakes" class="chip" hidden>Takes <b id="takeN">0</b></button>
+  </header>
+  <p id="heard"></p>
+  <p id="warn" hidden></p>
+  <div id="startOv">
+    <button id="btnStart" class="big">Start</button>
+    <p>Kamera und Mikrofon an. Danach folgt der Text deiner Stimme.</p>
+    <button id="btnStartNoCam" class="chip">Nur ablesen, ohne Kamera</button>
+  </div>
+  <nav class="tools">
+    <button id="btnSent" title="Zum Satzanfang">Satz ↺</button>
+    <button id="btnMic">Mikro</button>
+    <button id="btnRec" class="recbtn" aria-label="Aufnahme"><span></span></button>
+    <button id="btnSmaller">A−</button>
+    <button id="btnBigger">A+</button>
+    <button id="btnCam">Kamera</button>
+  </nav>
+</section>
+
+<!-- Sheets -->
+<div id="sheet" hidden>
+  <div class="card" id="sheetSettings" hidden>
+    <h2>Einstellungen</h2>
+    <label>Skript-Quelle (Gist-ID von Claude)
+      <input id="inGist" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="z. B. 3f9c…">
+    </label>
+    <label>Schriftgröße <output id="outFont"></output>
+      <input id="inFont" type="range" min="22" max="64" step="1">
+    </label>
+    <label>Leselinie (Abstand von oben) <output id="outLine"></output>
+      <input id="inLine" type="range" min="10" max="50" step="1">
+    </label>
+    <label class="check"><input id="inHeard" type="checkbox"> Erkannte Wörter unten anzeigen</label>
+    <div class="row">
+      <button id="btnTest" class="chip">Ton-Test 6 s</button>
+      <button class="chip close">Fertig</button>
+    </div>
+    <p id="testMsg" class="msg"></p>
+    <video id="testVid" playsinline controls hidden></video>
+  </div>
+
+  <div class="card" id="sheetPaste" hidden>
+    <h2>Skript einfügen</h2>
+    <input id="inTitle" placeholder="Titel">
+    <textarea id="inText" rows="10" placeholder="Text hier einfügen"></textarea>
+    <div class="row">
+      <button id="btnSavePaste" class="chip primary">Speichern</button>
+      <button class="chip close">Abbrechen</button>
+    </div>
+  </div>
+
+  <div class="card" id="sheetTakes" hidden>
+    <h2>Takes</h2>
+    <p class="msg">Sichern, bevor du die App schließt. Sonst sind sie weg.</p>
+    <ul id="takes" class="takes"></ul>
+    <div class="row"><button class="chip close">Fertig</button></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
