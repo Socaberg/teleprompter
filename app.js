@@ -22,6 +22,7 @@ const st = {
   line: LS.get('line', 24),
   heard: LS.get('heard', true),
   ahead: LS.get('ahead', true),
+  gaze: LS.get('gaze', true),
   camBig: LS.get('camBig', false)
 };
 
@@ -198,7 +199,11 @@ setInterval(() => {
 /* ---------- Scrollen ---------- */
 const scroller = $('#scroller');
 let progScroll = 0, userScrolling = false, scrollTimer = 0;
-const lineY = () => scroller.clientHeight * st.line / 100;
+// Leselinie ab Unterkante Notch/Dynamic Island gemessen (0 % = direkt unter der Linse)
+const safeProbe = document.createElement('div');
+safeProbe.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:env(safe-area-inset-top);visibility:hidden;pointer-events:none';
+document.body.append(safeProbe);
+const lineY = () => safeProbe.offsetHeight + 6 + scroller.clientHeight * st.line / 100;
 function layout() {
   $('#text').style.paddingTop = lineY() + 'px';
   $('#text').style.fontSize = st.font + 'px';
@@ -222,7 +227,7 @@ function posFromScroll() {
 scroller.addEventListener('touchstart', () => { userScrolling = true; }, { passive: true });
 scroller.addEventListener('wheel', () => { progScroll = 0; userScrolling = true; }, { passive: true });
 scroller.addEventListener('scroll', () => {
-  if (!userScrolling && Date.now() - progScroll < 900) return;
+  if (!userScrolling) return;                     // nur echtes Anfassen zaehlt, nie das Auto-Scrollen
   clearTimeout(scrollTimer);
   scrollTimer = setTimeout(() => { userScrolling = false; posFromScroll(); }, 500);
 }, { passive: true });
@@ -306,15 +311,44 @@ async function camOn() {
   if (a) {
     a.onmute = () => warn('Achtung: Die Tonspur ist gerade stumm. Wenn das bleibt, Mikro (Sprach-Folgen) ausschalten und nur filmen.');
     a.onunmute = () => warn('');
+    a.onended = () => { if (!(mr && mr.state === 'recording')) warn('Mikro wurde getrennt. Tippe auf "Kamera", um neu zu verbinden.'); };
   }
+  showMic();
   $('#btnRec').disabled = false;
   return true;
+}
+// Welches Mikro nimmt gerade auf?
+function micName() {
+  const a = stream && stream.getAudioTracks()[0];
+  if (!a) return '';
+  const l = a.label || 'unbekannt';
+  return /iphone|built-?in|integriert|default|standard/i.test(l) && !/dji/i.test(l) ? 'iPhone-Mikro' : l;
+}
+let toastTimer = 0;
+function toast(t, ms) {
+  const el = $('#toast'); el.textContent = t; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms || 4000);
+}
+function showMic() {
+  const n = micName();
+  $('#micDev').textContent = n || 'kein Mikro';
+  $('#micDev').hidden = !n;
+  if (n) toast('Mikro: ' + n + (n === 'iPhone-Mikro' ? '  (DJI-Empfänger steckt nicht?)' : ''), 4500);
+}
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    if (!stream) return;
+    if (mr && mr.state === 'recording') { warn('Mikro wurde während der Aufnahme an- oder abgesteckt. Prüf den Ton dieses Takes.'); return; }
+    // Neu verbinden, damit das gerade gesteckte Mikro genommen wird
+    setTimeout(async () => { camOff(); await camOn(); }, 600);
+  });
 }
 function camOff() {
   if (mr && mr.state !== 'inactive') mr.stop();
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; cam.srcObject = null; cam.classList.remove('live');
   $('#btnRec').disabled = true;
+  $('#micDev').hidden = true;
 }
 function pickType() {
   if (!window.MediaRecorder) return null;
@@ -403,13 +437,25 @@ function openPrompt(s) {
   $('#prompt').classList.toggle('big', st.camBig);
   $('#btnCam').classList.toggle('on', st.camBig);
   $('#btnRec').disabled = !stream;
+  $('#prompt').classList.toggle('gaze', st.gaze);
+  $('#prompt').classList.remove('focus', 'showbar');
   layout();
   renderText(s.text || '');
   scroller.scrollTop = 0;
   $('#startOv').hidden = false;
 }
+// Blick-Modus: obere Leiste weg, Tippen auf den Text holt sie fuer 4 s zurueck
+let barTimer = 0;
+function peekBar() {
+  const p = $('#prompt');
+  if (!p.classList.contains('focus')) return;
+  p.classList.add('showbar');
+  clearTimeout(barTimer); barTimer = setTimeout(() => p.classList.remove('showbar'), 4000);
+}
+scroller.addEventListener('click', peekBar);
 async function start(withCam) {
   $('#startOv').hidden = true;
+  if (st.gaze) $('#prompt').classList.add('focus');
   keepAwake();
   if (withCam) await camOn();
   startListen();
@@ -440,7 +486,14 @@ function syncSettings() {
   $('#inLine').value = st.line; $('#outLine').textContent = st.line + ' %';
   $('#inHeard').checked = st.heard;
   $('#inAhead').checked = st.ahead;
+  $('#inGaze').checked = st.gaze;
 }
+$('#inGaze').addEventListener('change', e => {
+  st.gaze = e.target.checked; LS.set('gaze', st.gaze);
+  $('#prompt').classList.toggle('gaze', st.gaze);
+  if (!st.gaze) $('#prompt').classList.remove('focus', 'showbar');
+  layout(); scrollToPos();
+});
 $('#inAhead').addEventListener('change', e => { st.ahead = e.target.checked; LS.set('ahead', st.ahead); });
 $('#inGist').addEventListener('change', e => { st.gist = e.target.value.trim().replace(/^.*\//, ''); LS.set('gist', st.gist); refresh(); });
 $('#inFont').addEventListener('input', e => { st.font = +e.target.value; LS.set('font', st.font); $('#outFont').textContent = st.font + ' px'; layout(); });
@@ -467,7 +520,7 @@ $('#btnTest').addEventListener('click', async () => {
     vid.src = URL.createObjectURL(blob); vid.hidden = false;
     const s = stream?.getVideoTracks()[0]?.getSettings() || {};
     msg.textContent = 'Fertig. Abspielen und hören, ob dein Ton durchgehend da ist. Sprache erkannt: ' + (heardAny ? 'ja' : 'nein') +
-      '. Video: ' + (s.width || '?') + '×' + (s.height || '?') + ', ' + (m.mimeType || '?') + '.';
+      '. Mikro: ' + (micName() || '?') + '. Video: ' + (s.width || '?') + '×' + (s.height || '?') + ', ' + (m.mimeType || '?') + '.';
     if (!wasListening) stopListen();
     if (!had && !$('#prompt').classList.contains('on')) camOff();
   };

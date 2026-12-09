@@ -37,11 +37,13 @@
   <header class="pbar">
     <button id="btnBack" class="chip">‹ Liste</button>
     <span id="mic" class="pill"><i></i><b id="micTxt">Mikro aus</b></span>
+    <span id="micDev" class="pill dev" hidden></span>
     <span id="rec" class="pill rec" hidden><i></i><b id="recTime">0:00</b></span>
     <button id="btnTakes" class="chip" hidden>Takes <b id="takeN">0</b></button>
   </header>
   <p id="heard"></p>
   <p id="warn" hidden></p>
+  <p id="toast" hidden></p>
   <div id="startOv">
     <button id="btnStart" class="big">Start</button>
     <p>Kamera und Mikrofon an. Danach folgt der Text deiner Stimme.</p>
@@ -67,8 +69,9 @@
     <label>Schriftgröße <output id="outFont"></output>
       <input id="inFont" type="range" min="22" max="64" step="1">
     </label>
-    <label>Leselinie (Abstand von oben) <output id="outLine"></output>
-      <input id="inLine" type="range" min="10" max="50" step="1">
+    <label class="check"><input id="inGaze" type="checkbox"> Blick-Modus: schmale Spalte unter der Kamera, Leiste blendet aus</label>
+    <label>Leselinie (Abstand unter der Kamera) <output id="outLine"></output>
+      <input id="inLine" type="range" min="0" max="45" step="1">
     </label>
     <label class="check"><input id="inAhead" type="checkbox"> Vorlauf: im Sprechtempo vorauslaufen</label>
     <label class="check"><input id="inHeard" type="checkbox"> Erkannte Wörter unten anzeigen</label>
