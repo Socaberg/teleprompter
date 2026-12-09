@@ -21,6 +21,7 @@ const st = {
   font: LS.get('font', 36),
   line: LS.get('line', 24),
   heard: LS.get('heard', true),
+  ahead: LS.get('ahead', true),
   camBig: LS.get('camBig', false)
 };
 
@@ -86,7 +87,7 @@ let tokens = [], pos = -1, current = null;
 function renderText(text) {
   const box = $('#text');
   box.textContent = '';
-  tokens = []; pos = -1;
+  tokens = []; pos = -1; shown = -1; lastConf = 0;
   for (const para of text.split(/\n\s*\n/)) {
     const p = document.createElement('p');
     for (const w of para.split(/\s+/).filter(Boolean)) {
@@ -156,19 +157,43 @@ function follow(transcript) {
   if (best) setPos(best.j, true);
 }
 
-function paint(newPos, all) {
-  const a = all ? 0 : Math.min(pos, newPos) + 1, b = all ? tokens.length - 1 : Math.max(pos, newPos);
-  for (let i = Math.max(0, a); i <= b && i < tokens.length; i++) tokens[i].el.classList.toggle('done', i <= newPos);
+// pos = von der Erkennung bestaetigt, shown = angezeigt (darf per Vorlauf etwas voraus sein)
+let shown = -1, rate = 2.6, lastConf = 0, lastVoice = 0;
+function paint(n, all) {
+  const a = all ? 0 : Math.min(shown, n) + 1, b = all ? tokens.length - 1 : Math.max(shown, n);
+  for (let i = Math.max(0, a); i <= b && i < tokens.length; i++) tokens[i].el.classList.toggle('done', i <= n);
   if (current) current.classList.remove('cur');
-  current = tokens[newPos + 1] ? tokens[newPos + 1].el : null;
+  current = tokens[n + 1] ? tokens[n + 1].el : null;
   if (current) current.classList.add('cur');
+  shown = n;
 }
-function setPos(j, scroll) {
+function setPos(j, scroll, exact) {
   j = Math.max(-1, Math.min(tokens.length - 1, j));
-  paint(j, false);
+  const now = Date.now();
+  if (!exact && j > pos && lastConf) {
+    // Sprechtempo messen (Woerter pro Sekunde), geglaettet
+    const dt = (now - lastConf) / 1000, r = (j - pos) / dt;
+    if (dt > 0.12 && dt < 3) rate = rate * 0.75 + Math.min(4.5, Math.max(1.2, r)) * 0.25;
+  }
+  lastConf = now;
+  const back = j < pos;
   pos = j;
-  if (scroll) scrollToPos();
+  let t = exact || back ? j : Math.max(shown, j);
+  if (t - j > 3) t = j + 1;                       // Vorlauf zu weit -> zurueckholen
+  if (t !== shown) { paint(t, false); if (scroll) scrollToPos(); }
 }
+// Vorlauf: waehrend du sprichst, im gemessenen Tempo bis zu 2 Woerter vorauslaufen
+// Die Erkennung liefert jedes Wort spaet; LEAD gleicht das aus (in Woertern).
+const LEAD = 0.8;
+setInterval(() => {
+  if (!st.ahead || !listening || userScrolling || !tokens.length || pos < 0) return;
+  const now = Date.now();
+  if (now - lastVoice > 650) return;              // Pause -> stehen bleiben
+  const want = Math.min(pos + 2, tokens.length - 1, Math.floor(pos + LEAD + (now - lastConf) / 1000 * rate));
+  let n = shown;
+  while (n < want && !(n > pos && tokens[n].end)) n++;  // nicht ueber ein Satzende raten
+  if (n > shown) { paint(n, false); scrollToPos(); }
+}, 50);
 
 /* ---------- Scrollen ---------- */
 const scroller = $('#scroller');
@@ -180,7 +205,7 @@ function layout() {
   $('#mark').style.top = (lineY() + st.font * 0.62) + 'px';
 }
 function scrollToPos() {
-  const el = tokens[Math.min(pos + 1, tokens.length - 1)]?.el;
+  const el = tokens[Math.min(shown + 1, tokens.length - 1)]?.el;
   if (!el) return;
   const y = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - lineY();
   progScroll = Date.now();
@@ -192,7 +217,7 @@ function posFromScroll() {
   for (let i = 0; i < tokens.length; i++) { if (tokens[i].el.getBoundingClientRect().bottom <= y) j = i; else break; }
   // an den Zeilenanfang setzen
   while (j >= 0 && tokens[j + 1] && Math.abs(tokens[j].el.getBoundingClientRect().top - tokens[j + 1].el.getBoundingClientRect().top) < 4) j--;
-  setPos(j, false);
+  setPos(j, false, true);
 }
 scroller.addEventListener('touchstart', () => { userScrolling = true; }, { passive: true });
 scroller.addEventListener('wheel', () => { progScroll = 0; userScrolling = true; }, { passive: true });
@@ -212,7 +237,7 @@ function sentenceBack() {
   const startOf = k => { while (k >= 0 && !tokens[k].end) k--; return k; };
   let s = startOf(j);
   if (pos - s <= 1 && s >= 0) s = startOf(s - 1);
-  setPos(s, true);
+  setPos(s, true, true);
 }
 
 /* ---------- Spracherkennung ---------- */
@@ -235,6 +260,7 @@ function startListen() {
     let t = '';
     for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript + ' ';
     const words = t.trim().split(/\s+/);
+    lastVoice = Date.now();
     if (st.heard) $('#heard').textContent = words.slice(-10).join(' ');
     $('#mic').classList.add('hear');
     clearTimeout(hearTimer);
@@ -413,7 +439,9 @@ function syncSettings() {
   $('#inFont').value = st.font; $('#outFont').textContent = st.font + ' px';
   $('#inLine').value = st.line; $('#outLine').textContent = st.line + ' %';
   $('#inHeard').checked = st.heard;
+  $('#inAhead').checked = st.ahead;
 }
+$('#inAhead').addEventListener('change', e => { st.ahead = e.target.checked; LS.set('ahead', st.ahead); });
 $('#inGist').addEventListener('change', e => { st.gist = e.target.value.trim().replace(/^.*\//, ''); LS.set('gist', st.gist); refresh(); });
 $('#inFont').addEventListener('input', e => { st.font = +e.target.value; LS.set('font', st.font); $('#outFont').textContent = st.font + ' px'; layout(); });
 $('#inLine').addEventListener('input', e => { st.line = +e.target.value; LS.set('line', st.line); $('#outLine').textContent = st.line + ' %'; layout(); });
@@ -486,5 +514,8 @@ renderList();
 refresh(true);
 
 // fuer Tests am PC
-window.__tp = { follow, get pos() { return pos; }, tokens: () => tokens.map(t => t.n) };
+window.__tp = {
+  follow, get pos() { return pos; }, get shown() { return shown; }, get rate() { return rate; }, tokens: () => tokens.map(t => t.n),
+  voice(t) { listening = true; lastVoice = Date.now(); follow(t); }
+};
 }

@@ -30,7 +30,7 @@ button{cursor:pointer}
 #scroller::-webkit-scrollbar{display:none}
 #text{padding:calc(var(--line) * 100vh) 26px 75vh 30px;font-weight:650;font-size:36px;line-height:1.32;letter-spacing:-.01em;max-width:900px;margin:0 auto}
 #text p{margin:0 0 .7em}
-#text span{transition:color .25s}
+#text span{transition:color .06s}
 #text span.done{color:var(--dim)}
 #text span.cur{color:var(--acc)}
 #mark{position:absolute;left:0;top:calc(var(--line) * 100vh);width:0;height:0;border-top:11px solid transparent;border-bottom:11px solid transparent;border-left:14px solid var(--acc);transform:translateY(-2px);z-index:2;pointer-events:none}
