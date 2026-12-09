@@ -27,7 +27,8 @@ const st = {
 // Gist-ID aus dem Link uebernehmen: ...#gist=<id>
 {
   const m = location.hash.match(/gist=([0-9a-f]+)/i);
-  if (m) { st.gist = m[1]; LS.set('gist', st.gist); history.replaceState(null, '', location.pathname); }
+  // Hash bleibt im Link, damit "Zum Home-Bildschirm" ihn mitnimmt (eigener Speicher dort)
+  if (m) { st.gist = m[1]; LS.set('gist', st.gist); }
 }
 
 /* ---------- Liste ---------- */
