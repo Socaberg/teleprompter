@@ -1,7 +1,6 @@
 {
   "name": "Teleprompter",
   "short_name": "Prompter",
-  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

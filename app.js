@@ -495,7 +495,11 @@ $('#inGaze').addEventListener('change', e => {
   layout(); scrollToPos();
 });
 $('#inAhead').addEventListener('change', e => { st.ahead = e.target.checked; LS.set('ahead', st.ahead); });
-$('#inGist').addEventListener('change', e => { st.gist = e.target.value.trim().replace(/^.*\//, ''); LS.set('gist', st.gist); refresh(); });
+// Nimmt die nackte ID, den Prompter-Link (#gist=...) oder einen gist.github.com-Link
+$('#inGist').addEventListener('change', e => {
+  const v = e.target.value.trim(), m = v.match(/gist=([0-9a-f]{20,})/i) || v.match(/([0-9a-f]{20,})\/?$/i);
+  st.gist = m ? m[1] : v; e.target.value = st.gist; LS.set('gist', st.gist); refresh();
+});
 $('#inFont').addEventListener('input', e => { st.font = +e.target.value; LS.set('font', st.font); $('#outFont').textContent = st.font + ' px'; layout(); });
 $('#inLine').addEventListener('input', e => { st.line = +e.target.value; LS.set('line', st.line); $('#outLine').textContent = st.line + ' %'; layout(); });
 $('#inHeard').addEventListener('change', e => { st.heard = e.target.checked; LS.set('heard', st.heard); $('#heard').hidden = !st.heard; });
