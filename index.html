@@ -44,6 +44,8 @@
   <p id="heard"></p>
   <p id="warn" hidden></p>
   <p id="toast" hidden></p>
+  <div id="recFrame"></div>
+  <div id="recBadge" hidden><i></i>AUFNAHME <b id="recBadgeTime">0:00</b></div>
   <div id="startOv">
     <button id="btnStart" class="big">Start</button>
     <p>Kamera und Mikrofon an. Danach folgt der Text deiner Stimme.</p>
@@ -81,6 +83,11 @@
     </div>
     <p id="testMsg" class="msg"></p>
     <video id="testVid" playsinline controls hidden></video>
+    <details id="diagBox">
+      <summary>Diagnose-Protokoll</summary>
+      <pre id="diag"></pre>
+      <button id="btnCopyDiag" class="chip">Protokoll kopieren</button>
+    </details>
   </div>
 
   <div class="card" id="sheetPaste" hidden>

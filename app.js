@@ -6,6 +6,19 @@ const LS = {
   set(k, v) { try { localStorage.setItem('tp.' + k, JSON.stringify(v)); } catch (e) {} }
 };
 
+// Diagnose-Protokoll (Einstellungen › Diagnose), damit sich Probleme am iPhone nachvollziehen lassen
+const LOG = [];
+function log(m) {
+  const d = new Date();
+  LOG.push(d.toLocaleTimeString('de-DE') + '.' + String(d.getMilliseconds()).padStart(3, '0') + ' ' + m);
+  if (LOG.length > 400) LOG.shift();
+  const el = document.getElementById('diag');
+  if (el && el.offsetParent) el.textContent = LOG.slice(-120).join('\n');
+}
+log('Start: ' + navigator.userAgent.replace(/^Mozilla\/5\.0 /, '') + (navigator.standalone ? ' | Home-Bildschirm-App' : ' | Browser'));
+log('Spracherkennung: ' + (window.SpeechRecognition ? 'ja' : window.webkitSpeechRecognition ? 'ja (webkit)' : 'nein') +
+  ' | MediaRecorder: ' + (window.MediaRecorder ? ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm'].filter(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)).join(', ') || 'kein Format' : 'nein'));
+
 const DEMO = {
   id: 'demo', titel: 'Demo: So funktioniert es', src: 'demo',
   text: 'Lies diesen Text einfach laut vor. Die App hört dir zu und scrollt mit deinen Wörtern mit.\n\n' +
@@ -272,14 +285,22 @@ function startListen() {
     hearTimer = setTimeout(() => $('#mic').classList.remove('hear'), 400);
     follow(words.slice(-12).join(' '));
   };
+  let nRes = 0;
+  rec.onstart = () => log('Sprache: start');
+  rec.onaudiostart = () => log('Sprache: Ton kommt an');
+  rec.onspeechstart = () => log('Sprache: Stimme erkannt');
+  rec.addEventListener('result', e => { if (++nRes <= 3 || nRes % 25 === 0) log('Sprache: Ergebnis #' + nRes + ': ' + e.results[e.results.length - 1][0].transcript.slice(-40)); });
   rec.onerror = e => {
+    log('Sprache: Fehler ' + e.error + (e.message ? ' ' + e.message : ''));
+    if (e.error === 'audio-capture') warn('Spracherkennung kommt nicht ans Mikro (audio-capture). Schick mir bitte das Diagnose-Protokoll aus den Einstellungen.');
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       listening = false; setMicUi(false, 'Kein Zugriff');
       warn('Spracherkennung nicht erlaubt. iPhone-Einstellungen › Safari › Mikrofon und Einstellungen › Siri: Diktierfunktion einschalten.');
     }
   };
   rec.onend = () => {
-    if (listening) setTimeout(() => { if (listening) { try { rec.start(); } catch (e) {} } }, 120);
+    log('Sprache: ende' + (listening ? ', starte neu' : ''));
+    if (listening) setTimeout(() => { if (listening) { try { rec.start(); } catch (e) { log('Sprache: Neustart-Fehler ' + e.message); } } }, 120);
     else setMicUi(false);
   };
   try { rec.start(); setMicUi(true); } catch (e) { listening = false; warn('Mikro startet nicht: ' + e.message); }
@@ -301,17 +322,20 @@ async function camOn() {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     });
   } catch (e) {
+    log('Kamera-Fehler: ' + e.name + ' ' + e.message);
     warn('Kamera/Mikro nicht erlaubt: ' + e.message);
     return false;
   }
+  log('Kamera an: ' + stream.getTracks().map(t => t.kind + '="' + t.label + '"').join(', '));
   cam.srcObject = stream;
   cam.classList.add('live');
   try { await cam.play(); } catch (e) {}
   const a = stream.getAudioTracks()[0];
   if (a) {
-    a.onmute = () => warn('Achtung: Die Tonspur ist gerade stumm. Wenn das bleibt, Mikro (Sprach-Folgen) ausschalten und nur filmen.');
-    a.onunmute = () => warn('');
-    a.onended = () => { if (!(mr && mr.state === 'recording')) warn('Mikro wurde getrennt. Tippe auf "Kamera", um neu zu verbinden.'); };
+    a.onmute = () => { log('Tonspur stumm'); warn('Achtung: Die Tonspur ist gerade stumm. Wenn das bleibt, Mikro (Sprach-Folgen) ausschalten und nur filmen.'); };
+    a.onunmute = () => { log('Tonspur wieder da'); warn(''); };
+    a.onended = () => {
+      log('Tonspur beendet'); if (!(mr && mr.state === 'recording')) warn('Mikro wurde getrennt. Tippe auf "Kamera", um neu zu verbinden.'); };
   }
   showMic();
   $('#btnRec').disabled = false;
@@ -335,15 +359,20 @@ function showMic() {
   $('#micDev').hidden = !n;
   if (n) toast('Mikro: ' + n + (n === 'iPhone-Mikro' ? '  (DJI-Empfänger steckt nicht?)' : ''), 4500);
 }
+// iOS meldet "devicechange" auch, wenn Spracherkennung startet oder der Ton umschaltet.
+// Frueher wurde dann jedes Mal die Kamera neu verbunden -> Endlosschleife, Aufnahme-Knopf tot,
+// Spracherkennung abgewuergt. Jetzt nur protokollieren; neu verbinden nur, wenn die Tonspur wirklich weg ist.
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
   navigator.mediaDevices.addEventListener('devicechange', () => {
-    if (!stream) return;
-    if (mr && mr.state === 'recording') { warn('Mikro wurde während der Aufnahme an- oder abgesteckt. Prüf den Ton dieses Takes.'); return; }
-    // Neu verbinden, damit das gerade gesteckte Mikro genommen wird
-    setTimeout(async () => { camOff(); await camOn(); }, 600);
+    const a = stream && stream.getAudioTracks()[0];
+    log('devicechange, Tonspur: ' + (a ? a.readyState + (a.muted ? '/stumm' : '') : 'keine'));
+    if (!a || a.readyState !== 'ended') return;
+    if (mr && mr.state === 'recording') { warn('Mikro wurde während der Aufnahme getrennt. Prüf den Ton dieses Takes.'); return; }
+    warn('Mikro wurde getrennt. Tippe auf "Kamera", um neu zu verbinden.');
   });
 }
 function camOff() {
+  log('Kamera aus');
   if (mr && mr.state !== 'inactive') mr.stop();
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; cam.srcObject = null; cam.classList.remove('live');
@@ -364,32 +393,48 @@ function makeRecorder(s) {
   return new MediaRecorder(s, opt);
 }
 const fmtTime = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function recUi(on) {
+  $('#btnRec').classList.toggle('on', on);
+  $('#prompt').classList.toggle('recording', on);
+  $('#rec').hidden = !on;
+  $('#recBadge').hidden = !on;
+  clearInterval(recTick);
+  if (on) {
+    const upd = () => { const t = fmtTime(Date.now() - recStart); $('#recTime').textContent = t; $('#recBadgeTime').textContent = t; };
+    upd(); recTick = setInterval(upd, 250);
+  }
+}
 function toggleRec() {
-  if (mr && mr.state === 'recording') { mr.stop(); return; }
-  if (!stream) return;
+  log('Aufnahme-Knopf: Zustand ' + (mr ? mr.state : 'kein Recorder') + ', Kamera ' + (stream ? 'an' : 'aus'));
+  if (mr && mr.state !== 'inactive') {
+    try { mr.stop(); } catch (e) { log('stop-Fehler: ' + e.message); recUi(false); }
+    return;
+  }
+  if (!stream) { warn('Kamera ist aus. Tippe unten auf "Kamera", dann nochmal auf Aufnahme.'); return; }
   chunks = [];
-  try { mr = makeRecorder(stream); } catch (e) { warn(e.message); return; }
+  try { mr = makeRecorder(stream); } catch (e) { log('Recorder-Fehler: ' + e.message); warn('Aufnahme startet nicht: ' + e.message); return; }
+  log('Recorder: ' + (mr.mimeType || 'Standardformat') + ', Spuren: ' + stream.getTracks().map(t => t.kind + ':' + t.readyState).join(' '));
   mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  mr.onerror = e => { const m = (e.error && (e.error.name + ' ' + e.error.message)) || 'unbekannt'; log('Recorder onerror: ' + m); warn('Aufnahme-Fehler: ' + m); };
+  mr.onstart = () => log('Aufnahme laeuft');
   mr.onstop = () => {
-    clearInterval(recTick);
+    recUi(false);
     const dur = Date.now() - recStart;
     const type = mr.mimeType || 'video/mp4';
     const blob = new Blob(chunks, { type });
+    log('Aufnahme gestoppt: ' + fmtTime(dur) + ', ' + chunks.length + ' Teile, ' + Math.round(blob.size / 1e5) / 10 + ' MB');
+    if (!blob.size) { warn('Die Aufnahme ist leer (0 Byte). Schick mir bitte das Diagnose-Protokoll aus den Einstellungen.'); return; }
     const n = takes.length + 1;
     const ext = /webm/.test(type) ? 'webm' : 'mp4';
     const base = (curScript?.titel || 'take').replace(/[^\wäöüÄÖÜß-]+/g, '-').slice(0, 40);
     takes.push({ blob, url: URL.createObjectURL(blob), dur, name: base + '-take' + n + '.' + ext, saved: false });
-    $('#btnRec').classList.remove('on');
-    $('#rec').hidden = true;
     $('#btnTakes').hidden = false;
     $('#takeN').textContent = takes.length;
+    toast('Take ' + n + ' fertig. Oben unter "Takes" sichern.', 4000);
   };
-  mr.start(1000);
+  try { mr.start(1000); } catch (e) { log('start-Fehler: ' + e.name + ' ' + e.message); warn('Aufnahme startet nicht: ' + e.message); return; }
   recStart = Date.now();
-  $('#btnRec').classList.add('on');
-  $('#rec').hidden = false;
-  $('#recTime').textContent = '0:00';
-  recTick = setInterval(() => { $('#recTime').textContent = fmtTime(Date.now() - recStart); }, 250);
+  recUi(true);
 }
 async function saveTake(t, btn) {
   const file = new File([t.blob], t.name, { type: t.blob.type });
@@ -487,7 +532,19 @@ function syncSettings() {
   $('#inHeard').checked = st.heard;
   $('#inAhead').checked = st.ahead;
   $('#inGaze').checked = st.gaze;
+  $('#diag').textContent = LOG.slice(-120).join('\n');
 }
+$('#diagBox').addEventListener('toggle', () => { $('#diag').textContent = LOG.slice(-120).join('\n'); });
+$('#btnCopyDiag').addEventListener('click', async () => {
+  const txt = LOG.join('\n');
+  try { await navigator.clipboard.writeText(txt); $('#btnCopyDiag').textContent = 'Kopiert'; }
+  catch (e) {
+    const r = document.createRange(); r.selectNodeContents($('#diag'));
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    $('#btnCopyDiag').textContent = 'Markiert, jetzt Kopieren';
+  }
+  setTimeout(() => { $('#btnCopyDiag').textContent = 'Protokoll kopieren'; }, 2500);
+});
 $('#inGaze').addEventListener('change', e => {
   st.gaze = e.target.checked; LS.set('gaze', st.gaze);
   $('#prompt').classList.toggle('gaze', st.gaze);
@@ -573,6 +630,17 @@ refresh(true);
 // fuer Tests am PC
 window.__tp = {
   follow, get pos() { return pos; }, get shown() { return shown; }, get rate() { return rate; }, tokens: () => tokens.map(t => t.n),
-  voice(t) { listening = true; lastVoice = Date.now(); follow(t); }
+  voice(t) { listening = true; lastVoice = Date.now(); follow(t); },
+  // Kunst-Kamera fuer Tests am PC (Canvas + Testton), ersetzt getUserMedia
+  fakeCam() {
+    const c = document.createElement('canvas'); c.width = 270; c.height = 480;
+    const g = c.getContext('2d'); let f = 0;
+    setInterval(() => { g.fillStyle = 'hsl(' + (f++ * 7 % 360) + ',60%,40%)'; g.fillRect(0, 0, 270, 480); }, 33);
+    const ac = new AudioContext(), o = ac.createOscillator(), dst = ac.createMediaStreamDestination(); o.connect(dst); o.start();
+    stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+    cam.srcObject = stream; cam.classList.add('live'); $('#btnRec').disabled = false; log('Kunst-Kamera an');
+  },
+  get takes() { return takes.map(t => ({ dur: t.dur, size: t.blob.size, name: t.name })); },
+  log: () => LOG.slice()
 };
 }
