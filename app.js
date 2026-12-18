@@ -70,7 +70,7 @@ async function refresh(silent) {
     if (!f) throw new Error('keine JSON-Datei im Gist');
     let content = f.content;
     if (f.truncated) content = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
-    const data = JSON.parse(content);
+    const data = JSON.parse(content.replace(/^﻿/, ''));   // BOM am Anfang ignorieren
     st.scripts = (data.skripte || []).filter(s => s && typeof s.text === 'string').map(s => ({ id: String(s.id || s.titel), titel: String(s.titel || 'Ohne Titel'), text: s.text }));
     LS.set('scripts', st.scripts);
     msg.textContent = st.scripts.length + ' Skripte geladen, ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + '.';
