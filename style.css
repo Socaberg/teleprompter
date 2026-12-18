@@ -89,6 +89,9 @@ button{cursor:pointer}
 .takes{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .takes li{display:flex;align-items:center;gap:10px;background:#0f0f12;border-radius:12px;padding:10px 12px}
 .takes li b{flex:1}
+.takes small{display:block;font-size:13px;font-weight:600;color:#a8a8ae}
+.takes small.ok{color:#3ddc84}
+.takes small.bad{color:#ff8a8a}
 .takes video{width:54px;height:96px;object-fit:cover;border-radius:8px;background:#000;transform:scaleX(-1)}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none !important;transition:none !important}}

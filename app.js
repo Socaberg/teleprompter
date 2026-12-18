@@ -381,9 +381,39 @@ function camOff() {
 }
 function pickType() {
   if (!window.MediaRecorder) return null;
-  for (const t of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'])
+  // Ton-Codec IMMER mit angeben: ohne "mp4a" kann Opus in der MP4 landen, das spielen Fotos-App & Co. oft stumm ab
+  for (const t of ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'])
     if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) return t;
   return '';
+}
+// Prueft die FERTIGE Datei: Tonspur da, richtiger Codec, wirklich etwas zu hoeren?
+// Bewusst kein Live-Pegel: ein zusaetzlicher AudioContext am Mikro koennte auf iOS selbst den Ton stoeren.
+async function checkAudio(blob, durMs) {
+  const r = { ok: false, text: '', codec: '?', peak: null };
+  try {
+    const dec = new TextDecoder('latin1');
+    const head = dec.decode(await blob.slice(0, 262144).arrayBuffer());
+    const tail = dec.decode(await blob.slice(Math.max(0, blob.size - 2097152)).arrayBuffer());
+    const has = s => head.includes(s) || tail.includes(s);
+    r.codec = has('mp4a') ? 'AAC' : has('Opus') || has('A_OPUS') ? 'Opus' : 'unbekannt';
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const buf = await new OAC(1, 1, 44100).decodeAudioData(await blob.arrayBuffer());
+    const d = buf.getChannelData(0), sr = buf.sampleRate;
+    let peak = 0, last = -1;
+    for (let i = 0; i < d.length; i++) { const x = Math.abs(d[i]); if (x > peak) peak = x; if (x > 0.004) last = i; }
+    r.peak = peak;
+    const lastSec = last / sr, dur = durMs / 1000;
+    if (peak < 0.004) r.text = 'KEIN TON, der Take ist stumm';
+    else if (lastSec < dur * 0.6) r.text = 'Ton bricht bei ' + fmtTime(lastSec * 1000) + ' ab';
+    else if (peak < 0.03) r.text = 'Ton sehr leise';
+    else if (r.codec !== 'AAC') r.text = 'Ton da, aber als ' + r.codec + ' (evtl. stumm in Fotos)';
+    else { r.ok = true; r.text = 'Ton ok'; }
+  } catch (e) {
+    r.text = 'Ton nicht prüfbar, bitte anhören';
+    log('Ton-Pruefung Fehler: ' + e.name + ' ' + e.message);
+  }
+  log('Ton-Pruefung: ' + r.text + ' | Codec ' + r.codec + ' | Spitze ' + (r.peak == null ? '?' : r.peak.toFixed(3)));
+  return r;
 }
 function makeRecorder(s) {
   const type = pickType();
@@ -427,10 +457,17 @@ function toggleRec() {
     const n = takes.length + 1;
     const ext = /webm/.test(type) ? 'webm' : 'mp4';
     const base = (curScript?.titel || 'take').replace(/[^\wäöüÄÖÜß-]+/g, '-').slice(0, 40);
-    takes.push({ blob, url: URL.createObjectURL(blob), dur, name: base + '-take' + n + '.' + ext, saved: false });
+    const take = { blob, url: URL.createObjectURL(blob), dur, name: base + '-take' + n + '.' + ext, saved: false, audio: null };
+    takes.push(take);
     $('#btnTakes').hidden = false;
     $('#takeN').textContent = takes.length;
-    toast('Take ' + n + ' fertig. Oben unter "Takes" sichern.', 4000);
+    toast('Take ' + n + ' fertig, prüfe Ton …', 8000);
+    checkAudio(blob, dur).then(a => {
+      take.audio = a;
+      if (a.ok) toast('Take ' + n + ': Ton ok. Oben unter "Takes" sichern.', 5000);
+      else { $('#toast').hidden = true; warn('Take ' + n + ': ' + a.text + '. Nicht weiterdrehen, erst anhören.'); }
+      if (!$('#sheetTakes').hidden) renderTakes();
+    });
   };
   try { mr.start(1000); } catch (e) { log('start-Fehler: ' + e.name + ' ' + e.message); warn('Aufnahme startet nicht: ' + e.message); return; }
   recStart = Date.now();
@@ -454,9 +491,11 @@ function renderTakes() {
   if (!takes.length) { const li = document.createElement('li'); li.textContent = 'Noch keine Takes.'; ul.append(li); }
   takes.forEach((t, i) => {
     const li = document.createElement('li');
-    const v = document.createElement('video'); v.src = t.url; v.playsInline = true; v.muted = true; v.preload = 'metadata';
-    v.addEventListener('click', () => { v.muted = false; v.controls = true; v.play(); });
+    const v = document.createElement('video'); v.src = t.url; v.playsInline = true; v.preload = 'metadata';
+    v.addEventListener('click', () => { v.controls = true; v.play(); });
     const b = document.createElement('b'); b.textContent = 'Take ' + (i + 1) + ' · ' + fmtTime(t.dur) + ' · ' + Math.round(t.blob.size / 1e6) + ' MB';
+    const au = document.createElement('small'); au.className = t.audio ? (t.audio.ok ? 'ok' : 'bad') : ''; au.textContent = t.audio ? t.audio.text : 'prüfe Ton …';
+    b.append(au);
     const s = document.createElement('button'); s.className = 'chip primary'; s.textContent = t.saved ? 'Gesichert' : 'Sichern';
     s.addEventListener('click', () => saveTake(t, s));
     const d = document.createElement('button'); d.className = 'chip'; d.textContent = 'Weg';
@@ -580,8 +619,10 @@ $('#btnTest').addEventListener('click', async () => {
     const blob = new Blob(ch, { type: m.mimeType || 'video/mp4' });
     vid.src = URL.createObjectURL(blob); vid.hidden = false;
     const s = stream?.getVideoTracks()[0]?.getSettings() || {};
-    msg.textContent = 'Fertig. Abspielen und hören, ob dein Ton durchgehend da ist. Sprache erkannt: ' + (heardAny ? 'ja' : 'nein') +
+    const info = ' Sprache erkannt: ' + (heardAny ? 'ja' : 'nein') +
       '. Mikro: ' + (micName() || '?') + '. Video: ' + (s.width || '?') + '×' + (s.height || '?') + ', ' + (m.mimeType || '?') + '.';
+    msg.textContent = 'Prüfe Ton …';
+    checkAudio(blob, 6000).then(a => { msg.textContent = 'Ergebnis: ' + a.text + '. Zur Sicherheit einmal abspielen.' + info; });
     if (!wasListening) stopListen();
     if (!had && !$('#prompt').classList.contains('on')) camOff();
   };
@@ -632,15 +673,15 @@ window.__tp = {
   follow, get pos() { return pos; }, get shown() { return shown; }, get rate() { return rate; }, tokens: () => tokens.map(t => t.n),
   voice(t) { listening = true; lastVoice = Date.now(); follow(t); },
   // Kunst-Kamera fuer Tests am PC (Canvas + Testton), ersetzt getUserMedia
-  fakeCam() {
+  fakeCam(stumm) {
     const c = document.createElement('canvas'); c.width = 270; c.height = 480;
     const g = c.getContext('2d'); let f = 0;
     setInterval(() => { g.fillStyle = 'hsl(' + (f++ * 7 % 360) + ',60%,40%)'; g.fillRect(0, 0, 270, 480); }, 33);
-    const ac = new AudioContext(), o = ac.createOscillator(), dst = ac.createMediaStreamDestination(); o.connect(dst); o.start();
+    const ac = new AudioContext(), o = ac.createOscillator(), dst = ac.createMediaStreamDestination(); if (!stumm) o.connect(dst); o.start();
     stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]);
     cam.srcObject = stream; cam.classList.add('live'); $('#btnRec').disabled = false; log('Kunst-Kamera an');
   },
-  get takes() { return takes.map(t => ({ dur: t.dur, size: t.blob.size, name: t.name })); },
+  get takes() { return takes.map(t => ({ dur: t.dur, size: t.blob.size, name: t.name, audio: t.audio })); },
   log: () => LOG.slice()
 };
 }
