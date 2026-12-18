@@ -270,7 +270,7 @@ function startListen() {
   if (!SR) { warn('Dieser Browser kann keine Sprache erkennen. Öffne die App in Safari.'); return; }
   if (listening) return;
   listening = true;
-  rec = new SR();
+  const r = rec = new SR();                       // r: alte Erkennung darf die neue nicht stoeren
   rec.lang = 'de-DE';
   rec.continuous = true;
   rec.interimResults = true;
@@ -291,16 +291,18 @@ function startListen() {
   rec.onspeechstart = () => log('Sprache: Stimme erkannt');
   rec.addEventListener('result', e => { if (++nRes <= 3 || nRes % 25 === 0) log('Sprache: Ergebnis #' + nRes + ': ' + e.results[e.results.length - 1][0].transcript.slice(-40)); });
   rec.onerror = e => {
+    if (rec !== r) return;
     log('Sprache: Fehler ' + e.error + (e.message ? ' ' + e.message : ''));
-    if (e.error === 'audio-capture') warn('Spracherkennung kommt nicht ans Mikro (audio-capture). Schick mir bitte das Diagnose-Protokoll aus den Einstellungen.');
+    if (e.error === 'audio-capture' && !stream) warn('Spracherkennung kommt nicht ans Mikro (audio-capture). Schick mir bitte das Diagnose-Protokoll aus den Einstellungen.');
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       listening = false; setMicUi(false, 'Kein Zugriff');
       warn('Spracherkennung nicht erlaubt. iPhone-Einstellungen › Safari › Mikrofon und Einstellungen › Siri: Diktierfunktion einschalten.');
     }
   };
   rec.onend = () => {
+    if (rec !== r) return;
     log('Sprache: ende' + (listening ? ', starte neu' : ''));
-    if (listening) setTimeout(() => { if (listening) { try { rec.start(); } catch (e) { log('Sprache: Neustart-Fehler ' + e.message); } } }, 120);
+    if (listening) setTimeout(() => { if (listening && rec === r) { try { rec.start(); } catch (e) { log('Sprache: Neustart-Fehler ' + e.message); } } }, 120);
     else setMicUi(false);
   };
   try { rec.start(); setMicUi(true); } catch (e) { listening = false; warn('Mikro startet nicht: ' + e.message); }
@@ -314,8 +316,21 @@ function stopListen() {
 /* ---------- Kamera und Aufnahme ---------- */
 let stream = null, mr = null, chunks = [], takes = [], recStart = 0, recTick = 0, wake = null, curScript = null;
 const cam = $('#cam');
-async function camOn() {
-  if (stream) return true;
+// Nie zwei Kamera-Anfragen gleichzeitig
+let camBusy = null, camOffAt = 0, idleTimer = 0;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function camOn() {
+  if (!camBusy) camBusy = camOpen().finally(() => { camBusy = null; });
+  return camBusy;
+}
+async function camOpen() {
+  if (stream) {
+    if (stream.getTracks().every(t => t.readyState === 'live')) return true;
+    camOff();                                     // Mikro oder Kamera ist tot -> frisch verbinden
+  }
+  // iOS braucht nach dem Abschalten kurz Luft, sonst liefert das neue Mikro keinen Ton
+  const wait = 1200 - (Date.now() - camOffAt);
+  if (wait > 0) await sleep(wait);
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
@@ -335,12 +350,36 @@ async function camOn() {
     a.onmute = () => { log('Tonspur stumm'); warn('Achtung: Die Tonspur ist gerade stumm. Wenn das bleibt, Mikro (Sprach-Folgen) ausschalten und nur filmen.'); };
     a.onunmute = () => { log('Tonspur wieder da'); warn(''); };
     a.onended = () => {
-      log('Tonspur beendet'); if (!(mr && mr.state === 'recording')) warn('Mikro wurde getrennt. Tippe auf "Kamera", um neu zu verbinden.'); };
+      log('Tonspur beendet');
+      if (mr && mr.state === 'recording') warn('Das Mikro ist gerade ausgefallen, ab hier fehlt der Ton. Stopp die Aufnahme und nimm neu auf.');
+      else recoverMic();
+    };
   }
   showMic();
   $('#btnRec').disabled = false;
   return true;
 }
+// Mikro ausgefallen: selbst neu verbinden, hoechstens 3x pro Minute (keine Endlosschleife)
+let recoverTimes = [], recovering = false;
+async function recoverMic() {
+  if (recovering) return;
+  if (!$('#prompt').classList.contains('on')) { camOff(); return; }   // in der Liste: beim naechsten Start frisch
+  recoverTimes = recoverTimes.filter(t => Date.now() - t < 60000);
+  if (recoverTimes.length >= 3) { warn('Das Mikro fällt immer wieder aus. Steck den DJI-Empfänger neu an und tippe auf "Kamera".'); return; }
+  recoverTimes.push(Date.now());
+  recovering = true;
+  log('Mikro ausgefallen, verbinde neu');
+  warn('Mikro kurz weg, verbinde neu …');
+  stopListen(); camOff();
+  const ok = await camOn();
+  recovering = false;
+  if (!ok) return;
+  if (!$('#prompt').classList.contains('on')) { parkCam(); return; }
+  warn(''); startListen();
+}
+// Zurueck in der Liste: Kamera + Mikro noch 3 Minuten anlassen. Aus- und sofort wieder Einschalten beim
+// Skriptwechsel hat auf iOS ein totes Mikro ergeben ("audio-capture Source is stopped").
+function parkCam() { clearTimeout(idleTimer); idleTimer = setTimeout(camOff, 180000); }
 // Welches Mikro nimmt gerade auf?
 function micName() {
   const a = stream && stream.getAudioTracks()[0];
@@ -368,11 +407,12 @@ if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     log('devicechange, Tonspur: ' + (a ? a.readyState + (a.muted ? '/stumm' : '') : 'keine'));
     if (!a || a.readyState !== 'ended') return;
     if (mr && mr.state === 'recording') { warn('Mikro wurde während der Aufnahme getrennt. Prüf den Ton dieses Takes.'); return; }
-    warn('Mikro wurde getrennt. Tippe auf "Kamera", um neu zu verbinden.');
+    recoverMic();
   });
 }
 function camOff() {
-  log('Kamera aus');
+  clearTimeout(idleTimer);
+  if (stream) { log('Kamera aus'); camOffAt = Date.now(); }
   if (mr && mr.state !== 'inactive') mr.stop();
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; cam.srcObject = null; cam.classList.remove('live');
@@ -449,6 +489,8 @@ function toggleRec() {
   mr.onstart = () => log('Aufnahme laeuft');
   mr.onstop = () => {
     recUi(false);
+    const at = stream && stream.getAudioTracks()[0];
+    if (at && at.readyState === 'ended') recoverMic();
     const dur = Date.now() - recStart;
     const type = mr.mimeType || 'video/mp4';
     const blob = new Blob(chunks, { type });
@@ -541,8 +583,9 @@ async function start(withCam) {
   $('#startOv').hidden = true;
   if (st.gaze) $('#prompt').classList.add('focus');
   keepAwake();
-  if (withCam) await camOn();
-  startListen();
+  clearTimeout(idleTimer);
+  if (withCam) await camOn(); else camOff();
+  if ($('#prompt').classList.contains('on')) startListen(); else parkCam();
 }
 function closePrompt() {
   if (mr && mr.state === 'recording') { warn('Erst die Aufnahme stoppen.'); return; }
@@ -551,7 +594,7 @@ function closePrompt() {
   }
   closePrompt.armed = false;
   stopListen();
-  camOff();
+  if (stream) parkCam();
   if (wake) { wake.release().catch(() => {}); wake = null; }
   show('list');
 }
@@ -654,7 +697,7 @@ $('#btnSent').addEventListener('click', sentenceBack);
 $('#btnSmaller').addEventListener('click', () => { st.font = Math.max(22, st.font - 3); LS.set('font', st.font); layout(); scrollToPos(); });
 $('#btnBigger').addEventListener('click', () => { st.font = Math.min(64, st.font + 3); LS.set('font', st.font); layout(); scrollToPos(); });
 $('#btnCam').addEventListener('click', async () => {
-  if (!stream) { await camOn(); return; }
+  if (!stream || stream.getTracks().some(t => t.readyState !== 'live')) { if (await camOn()) { warn(''); startListen(); } return; }
   st.camBig = !st.camBig; LS.set('camBig', st.camBig);
   $('#prompt').classList.toggle('big', st.camBig);
   $('#btnCam').classList.toggle('on', st.camBig);
